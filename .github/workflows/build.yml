@@ -141,7 +141,7 @@ jobs:
         run: |
           cd build || { echo "build folder not found"; exit 1; }
 
-          TG_CHAT="@PeterSpaceXiaomi"
+          TG_CHAT="${{ secrets.TELEGRAM_CHAT_ID }}"
           NL=$'\n'
           APKS=""
           MODULES=""
@@ -167,12 +167,12 @@ jobs:
           *▼ Download Links:*
           ${MODULES}${APKS}
 
-          *By @peternoz*
+          *By @xvergilantte*
 
           *🌟 Check out my builder source:*
-          https://github.com/peternmuller/revanced-morphe-builder
+          https://github.com/xvergilantte/revanced-morphe-builder
           "
           echo "'$MSG'"
           MSG=${MSG:0:9450}
           POST="https://api.telegram.org/bot${TG_TOKEN}/sendMessage"
-          curl -X POST --data-urlencode "parse_mode=Markdown" --data-urlencode "disable_web_page_preview=true" --data-urlencode "text=${MSG}" --data-urlencode "chat_id=${TG_CHAT}" "$POST"
+          curl -X POST --data-urlencode "parse_mode=Markdown" --data-urlencode "disable_web_page_preview=true" --data-urlencode "text=${MSG}" --data-urlencode "chat_id=${TG_CHAT}" --data-urlencode "message_thread_id=224" "$POST"

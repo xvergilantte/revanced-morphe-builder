@@ -6,8 +6,23 @@ on:
         type: boolean
         required: false
         default: true
+      build_variant:
+        description: "Which app variants to build"
+        type: string
+        required: false
+        default: all
 
   workflow_dispatch:
+    inputs:
+      build_variant:
+        description: "Choose which app variants to build"
+        type: choice
+        required: true
+        default: all
+        options:
+          - anddea
+          - morphe
+          - all
 
 jobs:
   run:
@@ -54,9 +69,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_TOKEN_ALT || secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ vars.REPO_ALT || github.repository }}
           NEXT_VER_CODE: ${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}
+          BUILD_VARIANT: ${{ inputs.build_variant || 'all' }}
         run: |
           CFG=config.toml
-          if git checkout origin/update build.md; then
+
+          # Keep the existing incremental patch-update behavior for CI builds.
+          # Manual runs build the complete set selected by the user.
+          if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ] && git checkout origin/update build.md; then
             echo "Updating config"
             UPDATE_CFG=$(./build.sh config.toml --config-update)
             if [ "$UPDATE_CFG" ]; then
@@ -65,7 +84,61 @@ jobs:
               CFG=config.json
             fi
           fi
-          ./build.sh "$CFG"
+
+          # Filter the app tables before invoking build.sh.
+          # config_update may produce JSON; the normal source config is TOML.
+          python3 - "$CFG" "$BUILD_VARIANT" "$GITHUB_EVENT_NAME" <<'PY'
+          import json
+          import sys
+          import tomllib
+
+          source, variant, event_name = sys.argv[1:4]
+          if variant not in {"anddea", "morphe", "all"}:
+              raise SystemExit(f"Unsupported build_variant: {variant}")
+
+          with open(source, "rb") as handle:
+              if source.endswith(".json"):
+                  config = json.loads(handle.read().decode("utf-8"))
+              else:
+                  config = tomllib.load(handle)
+
+          def group_for(name):
+              normalized = name.lower()
+              if normalized.endswith("-anddea"):
+                  return "anddea"
+              if normalized.endswith("-morphe"):
+                  return "morphe"
+              return None
+
+          selected = {
+              name: value
+              for name, value in config.items()
+              if not isinstance(value, dict)
+              or variant == "all"
+              or group_for(name) == variant
+          }
+          selected_apps = [
+              name for name, value in selected.items()
+              if isinstance(value, dict)
+          ]
+
+          if not selected_apps:
+              raise SystemExit(f"No app configurations found for build_variant={variant}")
+
+          expected = {"anddea": 2, "morphe": 2, "all": 4}[variant]
+          if event_name == "workflow_dispatch" and len(selected_apps) != expected:
+              raise SystemExit(
+                  f"Expected {expected} app configurations for {variant}, "
+                  f"found {len(selected_apps)}: {selected_apps}"
+              )
+
+          print(f"Selected build variant: {variant}")
+          print("Apps to build: " + ", ".join(selected_apps))
+          with open("selected-config.json", "w", encoding="utf-8") as handle:
+              json.dump(selected, handle, indent=2)
+          PY
+
+          ./build.sh selected-config.json
 
       - name: Get output
         id: get_output

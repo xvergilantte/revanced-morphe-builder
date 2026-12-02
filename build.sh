@@ -164,10 +164,4 @@ log "\nInstall [ReVanced GmsCore](https://github.com/ReVanced/GmsCore/releases/l
 log "(Optional) Use [zygisk-detach](https://github.com/j-hc/zygisk-detach/releases/latest) to detach YouTube and YouTube Music modules from the Play Store\n"
 log "$(cat "$TEMP_DIR"/*/changelog.md)"
 
-SKIPPED=$(cat "$TEMP_DIR"/skipped 2>/dev/null || :)
-if [ -n "$SKIPPED" ]; then
-	log "\nSkipped:"
-	log "$SKIPPED"
-fi
-
 pr "Done"

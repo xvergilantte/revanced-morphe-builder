@@ -1,4 +1,9 @@
 name: Build Modules
+
+# Serialize builds so version codes and update-branch commits cannot race.
+concurrency:
+  group: revanced-morphe-builder-build
+  cancel-in-progress: false
 on:
   workflow_call:
     inputs:
@@ -11,6 +16,11 @@ on:
         type: string
         required: false
         default: all
+      patches_channel:
+        description: "Patch release channel"
+        type: string
+        required: false
+        default: stable
 
   workflow_dispatch:
     inputs:
@@ -23,6 +33,14 @@ on:
           - anddea
           - morphe
           - all
+      patches_channel:
+        description: "Choose patch release channel"
+        type: choice
+        required: true
+        default: stable
+        options:
+          - stable
+          - dev
 
 jobs:
   run:
@@ -60,9 +78,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_TOKEN_ALT || secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ vars.REPO_ALT || github.repository }}
         run: |
-          TAG=$(gh release list -L 1 | awk -F '\t' '{print $3}')
-          if [ -z "$TAG" ]; then TAG=0; fi
-          echo "NEXT_VER_CODE=$((TAG + 1))" >> $GITHUB_OUTPUT
+          LAST_VER_CODE=$(gh release list --limit 100 --json tagName --jq '[.[].tagName | select(test("^[0-9]+$")) | tonumber] | max // 0')
+          if [[ ! "$LAST_VER_CODE" =~ ^[0-9]+$ ]]; then
+            echo "::error::Could not determine the latest numeric release tag: '$LAST_VER_CODE'"
+            exit 1
+          fi
+          NEXT_VER_CODE=$((LAST_VER_CODE + 1))
+          echo "Latest numeric release tag: $LAST_VER_CODE"
+          echo "Next release version code: $NEXT_VER_CODE"
+          echo "NEXT_VER_CODE=$NEXT_VER_CODE" >> "$GITHUB_OUTPUT"
 
       - name: Build modules/APKs
         env:
@@ -70,37 +94,80 @@ jobs:
           GH_REPO: ${{ vars.REPO_ALT || github.repository }}
           NEXT_VER_CODE: ${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}
           BUILD_VARIANT: ${{ inputs.build_variant || 'all' }}
+          PATCHES_CHANNEL: ${{ inputs.patches_channel || 'stable' }}
+          UPDATE_CHANNEL: ${{ inputs.patches_channel || 'stable' }}
         run: |
-          CFG=config.toml
+          UPDATE_CFG_FILE=config-update.json
+          CHANNEL_CONFIG_FILE=channel-config.json
 
-          # Keep the existing incremental patch-update behavior for CI builds.
-          # Manual runs build the complete set selected by the user.
-          if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ] && git checkout origin/update build.md; then
-            echo "Updating config"
-            UPDATE_CFG=$(./build.sh config.toml --config-update)
-            if [ "$UPDATE_CFG" ]; then
-              echo "'$UPDATE_CFG'"
-              echo "$UPDATE_CFG" > config.json
-              CFG=config.json
-            fi
-          fi
-
-          # Filter the app tables before invoking build.sh.
-          # config_update may produce JSON; the normal source config is TOML.
-          python3 - "$CFG" "$BUILD_VARIANT" "$GITHUB_EVENT_NAME" <<'PY'
+          # Create an isolated config for the selected patch channel.
+          python3 - "config.toml" "$CHANNEL_CONFIG_FILE" "$BUILD_VARIANT" "$PATCHES_CHANNEL" <<'PY'
           import json
           import sys
           import tomllib
 
-          source, variant, event_name = sys.argv[1:4]
+          source, output, variant, channel = sys.argv[1:5]
+          if variant not in {"anddea", "morphe", "all"}:
+              raise SystemExit(f"Unsupported build_variant: {variant}")
+          if channel not in {"stable", "dev"}:
+              raise SystemExit(f"Unsupported patches_channel: {channel}")
+
+          with open(source, "rb") as handle:
+              config = tomllib.load(handle)
+          if channel == "dev":
+              for name, value in config.items():
+                  if not isinstance(value, dict):
+                      continue
+                  group = "anddea" if name.lower().endswith("-anddea") else (
+                      "morphe" if name.lower().endswith("-morphe") else None
+                  )
+                  if variant == "all" or group == variant:
+                      value["patches-version"] = "dev"
+
+          with open(output, "w", encoding="utf-8") as handle:
+              json.dump(config, handle, indent=2)
+          PY
+
+          # Always read the baseline for the selected channel only.
+          if git fetch origin update; then
+            if git show "origin/update:build-$PATCHES_CHANNEL.md" > build.md; then
+              echo "Using the '$PATCHES_CHANNEL' patch baseline."
+            elif git show origin/update:build.md > build.md; then
+              echo "Initializing '$PATCHES_CHANNEL' baseline from build.md."
+            else
+              echo "::warning::No update-branch changelog found; checking configured versions."
+              : > build.md
+            fi
+          else
+            echo "::warning::Could not fetch update branch; checking configured versions."
+            : > build.md
+          fi
+
+          cp -f build.md channel-baseline.md
+          UPDATE_CFG=$(./build.sh "$CHANNEL_CONFIG_FILE" --config-update)
+          if [ -n "$UPDATE_CFG" ]; then
+            printf '%s\n' "$UPDATE_CFG" > "$UPDATE_CFG_FILE"
+            echo "Patch updates detected for '$PATCHES_CHANNEL'."
+          else
+            rm -f "$UPDATE_CFG_FILE"
+            echo "Patch configuration is current for '$PATCHES_CHANNEL'."
+          fi
+
+          # Merge partial overrides into the complete channel-specific config.
+          python3 - "$CHANNEL_CONFIG_FILE" "$UPDATE_CFG_FILE" "$BUILD_VARIANT" "$GITHUB_EVENT_NAME" <<'PY'
+          import json
+          import os
+          import sys
+
+          source, update_file, variant, event_name = sys.argv[1:5]
           if variant not in {"anddea", "morphe", "all"}:
               raise SystemExit(f"Unsupported build_variant: {variant}")
 
-          with open(source, "rb") as handle:
-              if source.endswith(".json"):
-                  config = json.loads(handle.read().decode("utf-8"))
-              else:
-                  config = tomllib.load(handle)
+          with open(source, encoding="utf-8") as handle:
+              config = json.load(handle)
+          if os.path.isfile(update_file):
+              with open(update_file, encoding="utf-8") as handle:
+                  config.update(json.load(handle))
 
           def group_for(name):
               normalized = name.lower()
@@ -158,50 +225,194 @@ jobs:
         run: |
           ls -lh ./build/*
           if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Updating existing GitHub release $TAG in $GH_REPO"
             gh release edit "$TAG" --title "Release" --notes "$BODY"
             gh release upload "$TAG" ./build/* --clobber
           else
+            echo "Creating GitHub release $TAG in $GH_REPO"
             gh release create "$TAG" ./build/* --title "Release" --notes "$BODY"
           fi
 
+          ASSET_COUNT=$(gh release view "$TAG" --json assets --jq '.assets | length')
+          if [[ ! "$ASSET_COUNT" =~ ^[0-9]+$ ]] || (( ASSET_COUNT == 0 )); then
+            echo "::error::Release $TAG exists in $GH_REPO but contains no uploaded assets."
+            exit 1
+          fi
+          gh release view "$TAG" --json tagName,url,assets --jq '"Release: " + .url + "\\nTag: " + .tagName + "\\nAsset count: " + ((.assets | length) | tostring) + "\\nAssets: " + ([.assets[].name] | join(", "))'
+
       - name: Update modules changelog and update json
         id: update_config
+        env:
+          BUILD_VARIANT: ${{ inputs.build_variant || 'all' }}
+          PATCHES_CHANNEL: ${{ inputs.patches_channel || 'stable' }}
+          RELEASE_REPO: ${{ vars.REPO_ALT || github.repository }}
         run: |
           git checkout -f update || git switch --discard-changes --orphan update
-          cp -f build.tmp build.md
+
+          # Partial builds must not erase the other variant's changelog.
+          python3 - "$BUILD_VARIANT" "$PATCHES_CHANNEL" <<'PY'
+          from pathlib import Path
+          import sys
+
+          variant, channel = sys.argv[1:3]
+          output_path = Path(f"build-{channel}.md")
+          old_text = Path("channel-baseline.md").read_text(encoding="utf-8") if Path("channel-baseline.md").exists() else ""
+          new_text = Path("build.tmp").read_text(encoding="utf-8")
+          if variant == "all" or not old_text.strip():
+              output_path.write_text(new_text, encoding="utf-8")
+              raise SystemExit(0)
+
+          app_names = (
+              "YouTube-anddea", "YT-Music-anddea",
+              "YouTube-Morphe", "YT-Music-Morphe",
+          )
+          selected_apps = {
+              "anddea": {"YouTube-anddea", "YT-Music-anddea"},
+              "morphe": {"YouTube-Morphe", "YT-Music-Morphe"},
+          }[variant]
+          def parse(text):
+              lines = text.splitlines()
+              apps = {}
+              blocks = {"anddea": [], "morphe": []}
+              common = []
+              cli = []
+              i = 0
+              while i < len(lines):
+                  line = lines[i]
+                  if line.strip() == "Skipped:":
+                      break
+                  key = next((name for name in app_names if line.startswith(name + ":")), None)
+                  if key:
+                      apps[key] = line
+                      i += 1
+                      continue
+                  if line.startswith("Patches: "):
+                      source = "anddea" if "anddea/revanced-patches/" in line else (
+                          "morphe" if "MorpheApp/morphe-patches/" in line else None
+                      )
+                      if source:
+                          block = [line]
+                          if i + 1 < len(lines) and lines[i + 1].startswith("[Changelog]"):
+                              block.append(lines[i + 1])
+                              i += 1
+                          blocks[source].append(block)
+                          i += 1
+                          continue
+                  if line.startswith("CLI: "):
+                      cli.append(line)
+                  elif line.strip() and not line.startswith("[Changelog]"):
+                      common.append(line)
+                  i += 1
+              return apps, blocks, common, cli
+
+          old_apps, old_blocks, old_common, old_cli = parse(old_text)
+          new_apps, new_blocks, new_common, new_cli = parse(new_text)
+
+          merged_apps = dict(old_apps)
+          for name in selected_apps:
+              if name in new_apps:
+                  merged_apps[name] = new_apps[name]
+
+          merged_blocks = []
+          for source in ("anddea", "morphe"):
+              is_selected_source = (
+                  variant == "all"
+                  or (variant == "anddea" and source == "anddea")
+                  or (variant == "morphe" and source == "morphe")
+              )
+              chosen = new_blocks[source] if is_selected_source else old_blocks[source]
+              merged_blocks.extend(chosen)
+
+          # Prefer current run's shared instructions and CLI, retaining old data
+          # only when the current build did not emit those lines.
+          common = new_common or old_common
+          cli_lines = new_cli or old_cli
+
+          output = [merged_apps[name] for name in app_names if name in merged_apps]
+          if common:
+              output += ["", *common]
+          if merged_blocks:
+              output += [""]
+              for block in merged_blocks:
+                  output.extend(block)
+                  output.append("")
+              if output and output[-1] == "":
+                  output.pop()
+          if cli_lines:
+              output += ["", *cli_lines]
+          output_path.write_text("\n".join(output).rstrip() + "\n", encoding="utf-8")
+          PY
+
+          # Keep legacy build.md unchanged; only the selected channel file is updated.
+
           get_update_json() {
-            echo "{
-            \"version\": \"$1\",
-            \"versionCode\": ${{ steps.next_ver_code.outputs.NEXT_VER_CODE }},
-            \"zipUrl\": \"$2\",
-            \"changelog\": \"https://raw.githubusercontent.com/$GITHUB_REPOSITORY/update/build.md\"
-          }"
+            cat <<EOF
+          {
+            "version": "$1",
+            "versionCode": ${{ steps.next_ver_code.outputs.NEXT_VER_CODE }},
+            "zipUrl": "$2",
+            "changelog": "https://raw.githubusercontent.com/$RELEASE_REPO/update/build-$PATCHES_CHANNEL.md"
+          }
+          EOF
           }
 
+          UPDATED_JSONS=()
           cd build || { echo "build folder not found"; exit 1; }
           for OUTPUT in *module*.zip; do
             [ "$OUTPUT" = "*module*.zip" ] && continue
             ZIP_S=$(unzip -p "$OUTPUT" module.prop)
-            if ! UPDATE_JSON=$(echo "$ZIP_S" | grep updateJson); then continue; fi
+            if ! UPDATE_JSON=$(echo "$ZIP_S" | grep '^updateJson='); then
+              echo "::warning::No updateJson entry in $OUTPUT; skipping update metadata."
+              continue
+            fi
+            UPDATE_JSON="${UPDATE_JSON#*=}"
             UPDATE_JSON="${UPDATE_JSON##*/}"
-            VER=$(echo "$ZIP_S" | grep version=)
-            VER="${VER##*=}"
-            DLURL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}/${OUTPUT}"
+
+            # The module.prop keeps the legacy filename. Prefer its channel-specific
+            # counterpart when one exists, so stable and dev metadata never overwrite
+            # each other or the legacy stable endpoint.
+            case "$UPDATE_JSON" in
+              *-"$PATCHES_CHANNEL"-update.json) ;;
+              *-update.json)
+                CHANNEL_JSON="${UPDATE_JSON%-update.json}-$PATCHES_CHANNEL-update.json"
+                if [[ -f "../$CHANNEL_JSON" ]]; then
+                  UPDATE_JSON="$CHANNEL_JSON"
+                fi
+                ;;
+            esac
+
+            VER=$(echo "$ZIP_S" | grep '^version=')
+            VER="${VER#*=}"
+            DLURL="https://github.com/$RELEASE_REPO/releases/download/${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}/${OUTPUT}"
             get_update_json "$VER" "$DLURL" >"../$UPDATE_JSON"
+            UPDATED_JSONS+=("$UPDATE_JSON")
+            echo "Updated metadata: $UPDATE_JSON"
           done
           cd ..
 
-          find . -name "*-update.json" | grep . || : >dummy-update.json
+          if (( ${#UPDATED_JSONS[@]} == 0 )); then
+            echo "::error::No module update JSON files were generated."
+            exit 1
+          fi
 
       - name: Commit module json changes
+        env:
+          PATCHES_CHANNEL: ${{ inputs.patches_channel || 'stable' }}
+          NEXT_VER_CODE: ${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-          git add build.md *-update.json
+          shopt -s nullglob
+          CHANNEL_JSONS=( *-"$PATCHES_CHANNEL"-update.json )
+          if (( ${#CHANNEL_JSONS[@]} == 0 )); then
+            echo "::error::No channel-specific update JSON files found for '$PATCHES_CHANNEL'."
+            exit 1
+          fi
+          git add -A -- "build-$PATCHES_CHANNEL.md" "${CHANNEL_JSONS[@]}"
 
           if ! git diff --cached --quiet; then
-            git commit -s -m "Bump version ${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}"
+            git commit -s -m "Bump version $NEXT_VER_CODE"
             git push origin HEAD:update
           else
             echo "no changes!"
@@ -210,6 +421,8 @@ jobs:
       - name: Report to Telegram
         env:
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          PATCHES_CHANNEL: ${{ inputs.patches_channel || 'stable' }}
+          RELEASE_REPO: ${{ vars.REPO_ALT || github.repository }}
         if: env.TG_TOKEN != null
         run: |
           cd build || { echo "build folder not found"; exit 1; }
@@ -219,7 +432,7 @@ jobs:
           APKS=""
           MODULES=""
           for OUTPUT in *; do
-            DL_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}/${OUTPUT}"
+            DL_URL="https://github.com/$RELEASE_REPO/releases/download/${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}/${OUTPUT}"
             if [[ $OUTPUT = *.apk ]]; then
               APKS+="${NL}📦 [${OUTPUT}](${DL_URL})"
             elif [[ $OUTPUT = *.zip ]]; then
@@ -232,7 +445,7 @@ jobs:
           fi
           if [ -n "$APKS" ]; then APKS="APKs:${NL}${APKS#"$NL"}"; fi
 
-          BODY="$(cat ../build.md)"
+          BODY="$(cat "../build-$PATCHES_CHANNEL.md")"
           MSG="*New Build Released! 🎉*
 
           ${BODY}

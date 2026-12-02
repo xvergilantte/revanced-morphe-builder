@@ -85,7 +85,7 @@ get_prebuilts() {
 		if [ "$ver" = "dev" ]; then
 			local resp
 			resp=$(gh_req "$rv_rel" -) || return 1
-			ver=$(jq -e -r '.[] | .tag_name' <<<"$resp" | get_highest_ver) || return 1
+			ver=$(jq -e -r '[.[] | select(.prerelease == true and (.tag_name | contains("-dev"))) | .tag_name] | .[0]' <<<"$resp") || return 1
 		fi
 		if [ "$ver" = "latest" ]; then
 			rv_rel+="/latest"
@@ -138,7 +138,7 @@ get_prebuilts() {
 
 			file="${dir}/${name}"
 			gh_dl "$file" "$url" >&2 || return 1
-			echo "$tag: ${src}/${name}  " >>"${cl_dir}/changelog.md"
+			echo "$tag: ${src}/${name}" >>"${cl_dir}/changelog.md"
 		else
 			local grab_cl="false"
 			name=$(basename "$file")
@@ -181,7 +181,6 @@ set_prebuilts() {
 config_update() {
 	if [ ! -f build.md ]; then abort "build.md not available"; fi
 	declare -A sources
-	: >"$TEMP_DIR"/skipped
 	local upped=()
 	local prcfg=false
 	for table_name in $(toml_get_table_names); do
@@ -197,11 +196,11 @@ config_update() {
 			sources["$PATCHES_SRC/$PATCHES_VER"]=0
 			local rv_rel="https://api.github.com/repos/${PATCHES_SRC}/releases"
 			if [ "$PATCHES_VER" = "dev" ]; then
-				last_patches=$(gh_req "$rv_rel" - | jq -e -r '.[0]') || continue
+				last_patches=$(gh_req "$rv_rel" - | jq -e -r '[.[] | select(.prerelease == true and (.tag_name | contains("-dev")))][0]') || abort "config_update error: failed to fetch dev patch release metadata from ${PATCHES_SRC}"
 			elif [ "$PATCHES_VER" = "latest" ]; then
-				last_patches=$(gh_req "$rv_rel/latest" -) || continue
+				last_patches=$(gh_req "$rv_rel/latest" -) || abort "config_update error: failed to fetch latest patch release metadata from ${PATCHES_SRC}"
 			else
-				last_patches=$(gh_req "$rv_rel/tags/${PATCHES_VER}" -) || continue
+				last_patches=$(gh_req "$rv_rel/tags/${PATCHES_VER}" -) || abort "config_update error: failed to fetch patch release ${PATCHES_VER} from ${PATCHES_SRC}"
 			fi
 			tag_name=$(jq -e -r '.tag_name' <<<"$last_patches") || abort "config_update error: No tag name"
 			if ! last_patches=$(jq -e -r '.assets[] | select(.name | (endswith("asc") or endswith("json")) | not) | .name' <<<"$last_patches"); then
@@ -215,8 +214,6 @@ config_update() {
 					sources["$PATCHES_SRC/$PATCHES_VER"]=1
 					prcfg=true
 					upped+=("$table_name")
-				else
-					echo "$OP" >>"$TEMP_DIR"/skipped
 				fi
 			fi
 		fi
@@ -261,7 +258,7 @@ gh_dl() {
 	fi
 }
 
-log() { echo -e "$1  " >>"build.md"; }
+log() { echo -e "$1" >>"build.md"; }
 get_highest_ver() {
 	local vers m
 	vers=$(tee)
@@ -831,11 +828,13 @@ build_rv() {
 		local base_template
 		base_template=$(mktemp -d -p "$TEMP_DIR")
 		cp -a $MODULE_TEMPLATE_DIR/. "$base_template"
-		local upj="${table,,}-update.json"
+		local upj="${table,,}-${UPDATE_CHANNEL:-stable}-update.json"
 
 		module_config "$base_template" "$pkg_name" "$version" "$arch"
 
-		local patches_ver="${patches_jar##*-}"
+		local patches_ver
+		patches_ver=$(basename "$patches_jar")
+		patches_ver=${patches_ver#patches-}
 		module_prop \
 			"${args[module_prop_name]}" \
 			"${app_name} ${args[rv_brand]}" \

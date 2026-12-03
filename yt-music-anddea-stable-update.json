@@ -1,6 +1,6 @@
 {
   "version": "9.15.51 (patches 4.3.0.mpp)",
-  "versionCode": 0,
-  "zipUrl": "https://github.com/xvergilantte/revanced-morphe-builder/releases/download/0/yt-music-revanced-anddea-module-v9.15.51-arm64-v8a.zip",
+  "versionCode": 1,
+  "zipUrl": "https://github.com/xvergilantte/revanced-morphe-builder/releases/download/1/yt-music-revanced-anddea-module-v9.15.51-arm64-v8a.zip",
   "changelog": "https://raw.githubusercontent.com/xvergilantte/revanced-morphe-builder/update/build-stable.md"
 }

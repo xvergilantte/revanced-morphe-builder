@@ -82,10 +82,24 @@ get_prebuilts() {
 		[ -d "$dir" ] || mkdir "$dir"
 
 		local rv_rel="https://api.github.com/repos/${src}/releases" name_ver
-		if [ "$ver" = "dev" ]; then
+		if [ "$tag" = "Patches" ]; then
 			local resp
-			resp=$(gh_req "$rv_rel" -) || return 1
-			ver=$(jq -e -r '[.[] | select(.prerelease == true and (.tag_name | contains("-dev"))) | .tag_name] | .[0]' <<<"$resp") || return 1
+			case "$ver" in
+				dev)
+					resp=$(gh_req "$rv_rel" -) || return 1
+					ver=$(jq -e -r '[.[] | select(.draft == false and .prerelease == true and (.tag_name | contains("-dev"))) | .tag_name][0] // empty' <<<"$resp") || return 1
+					;;
+				latest)
+					# GitHub's /latest endpoint can incorrectly point to a -dev tag
+					# when an upstream release is not marked as a prerelease.
+					resp=$(gh_req "$rv_rel" -) || return 1
+					ver=$(jq -e -r '[.[] | select(.draft == false and (.tag_name | contains("-dev") | not)) | .tag_name][0] // empty' <<<"$resp") || return 1
+					;;
+			esac
+			if [ -z "$ver" ]; then
+				epr "No matching $PATCHES_CHANNEL patch release found for $src"
+				return 1
+			fi
 		fi
 		if [ "$ver" = "latest" ]; then
 			rv_rel+="/latest"
@@ -196,9 +210,13 @@ config_update() {
 			sources["$PATCHES_SRC/$PATCHES_VER"]=0
 			local rv_rel="https://api.github.com/repos/${PATCHES_SRC}/releases"
 			if [ "$PATCHES_VER" = "dev" ]; then
-				last_patches=$(gh_req "$rv_rel" - | jq -e -r '[.[] | select(.prerelease == true and (.tag_name | contains("-dev")))][0]') || abort "config_update error: failed to fetch dev patch release metadata from ${PATCHES_SRC}"
+				local releases
+				releases=$(gh_req "$rv_rel" -) || abort "config_update error: failed to fetch dev patch releases from ${PATCHES_SRC}"
+				last_patches=$(jq -e -c '[.[] | select(.draft == false and .prerelease == true and (.tag_name | contains("-dev")))][0] // empty' <<<"$releases") || abort "config_update error: no dev patch release found in ${PATCHES_SRC}"
 			elif [ "$PATCHES_VER" = "latest" ]; then
-				last_patches=$(gh_req "$rv_rel/latest" -) || abort "config_update error: failed to fetch latest patch release metadata from ${PATCHES_SRC}"
+				local releases
+				releases=$(gh_req "$rv_rel" -) || abort "config_update error: failed to fetch stable patch releases from ${PATCHES_SRC}"
+				last_patches=$(jq -e -c '[.[] | select(.draft == false and (.tag_name | contains("-dev") | not))][0] // empty' <<<"$releases") || abort "config_update error: no stable patch release found in ${PATCHES_SRC}"
 			else
 				last_patches=$(gh_req "$rv_rel/tags/${PATCHES_VER}" -) || abort "config_update error: failed to fetch patch release ${PATCHES_VER} from ${PATCHES_SRC}"
 			fi

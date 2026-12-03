@@ -207,6 +207,39 @@ jobs:
 
           ./build.sh selected-config.json
 
+          # Do not publish a partial "successful" release when one selected app failed.
+          python3 - "$BUILD_VARIANT" <<'PY'
+          from pathlib import Path
+          import sys
+
+          variant = sys.argv[1]
+          prefixes = {
+              "anddea": ("youtube-revanced-anddea-", "yt-music-revanced-anddea-"),
+              "morphe": ("youtube-morphe-", "yt-music-morphe-"),
+              "all": (
+                  "youtube-revanced-anddea-", "yt-music-revanced-anddea-",
+                  "youtube-morphe-", "yt-music-morphe-",
+              ),
+          }
+          if variant not in prefixes:
+              raise SystemExit(f"Unsupported build variant: {variant}")
+
+          output = Path("build")
+          missing = []
+          for prefix in prefixes[variant]:
+              if not any(p.name.startswith(prefix) and p.suffix == ".apk" for p in output.iterdir()):
+                  missing.append(f"{prefix}*.apk")
+              if not any(p.name.startswith(prefix) and "-module-" in p.name and p.suffix == ".zip" for p in output.iterdir()):
+                  missing.append(f"{prefix}*module*.zip")
+
+          if missing:
+              raise SystemExit(
+                  "Build is incomplete; refusing to publish. Missing expected outputs: "
+                  + ", ".join(missing)
+              )
+          print(f"Validated all expected APK and module ZIP outputs for variant '{variant}'.")
+          PY
+
       - name: Get output
         id: get_output
         run: |
@@ -247,7 +280,8 @@ jobs:
           PATCHES_CHANNEL: ${{ inputs.patches_channel || 'stable' }}
           RELEASE_REPO: ${{ vars.REPO_ALT || github.repository }}
         run: |
-          git checkout -f update || git switch --discard-changes --orphan update
+          git fetch origin update
+          git switch --force-create update origin/update
 
           # Partial builds must not erase the other variant's changelog.
           python3 - "$BUILD_VARIANT" "$PATCHES_CHANNEL" <<'PY'
@@ -258,10 +292,6 @@ jobs:
           output_path = Path(f"build-{channel}.md")
           old_text = Path("channel-baseline.md").read_text(encoding="utf-8") if Path("channel-baseline.md").exists() else ""
           new_text = Path("build.tmp").read_text(encoding="utf-8")
-          if variant == "all" or not old_text.strip():
-              output_path.write_text(new_text, encoding="utf-8")
-              raise SystemExit(0)
-
           app_names = (
               "YouTube-anddea", "YT-Music-anddea",
               "YouTube-Morphe", "YT-Music-Morphe",
@@ -269,6 +299,7 @@ jobs:
           selected_apps = {
               "anddea": {"YouTube-anddea", "YT-Music-anddea"},
               "morphe": {"YouTube-Morphe", "YT-Music-Morphe"},
+              "all": set(app_names),
           }[variant]
           def parse(text):
               lines = text.splitlines()
@@ -295,7 +326,8 @@ jobs:
                           if i + 1 < len(lines) and lines[i + 1].startswith("[Changelog]"):
                               block.append(lines[i + 1])
                               i += 1
-                          blocks[source].append(block)
+                          if block not in blocks[source]:
+                              blocks[source].append(block)
                           i += 1
                           continue
                   if line.startswith("CLI: "):
@@ -395,27 +427,64 @@ jobs:
             exit 1
           fi
 
-      - name: Commit module json changes
+      - name: Commit all update metadata
         env:
+          BUILD_VARIANT: ${{ inputs.build_variant || 'all' }}
           PATCHES_CHANNEL: ${{ inputs.patches_channel || 'stable' }}
           NEXT_VER_CODE: ${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-          shopt -s nullglob
-          CHANNEL_JSONS=( *-"$PATCHES_CHANNEL"-update.json )
-          if (( ${#CHANNEL_JSONS[@]} == 0 )); then
-            echo "::error::No channel-specific update JSON files found for '$PATCHES_CHANNEL'."
-            exit 1
-          fi
-          git add -A -- "build-$PATCHES_CHANNEL.md" "${CHANNEL_JSONS[@]}"
+          # Keep the complete metadata set synchronized on every successful build.
+          # Only the selected build's changelog/JSON contents are regenerated above;
+          # files for unselected variants/channels remain intact.
+          UPDATE_FILES=(
+            build-dev.md
+            build-stable.md
+            youtube-anddea-dev-update.json
+            youtube-anddea-stable-update.json
+            youtube-morphe-dev-update.json
+            youtube-morphe-stable-update.json
+            yt-music-anddea-dev-update.json
+            yt-music-anddea-stable-update.json
+            yt-music-morphe-dev-update.json
+            yt-music-morphe-stable-update.json
+          )
+
+          for FILE in "${UPDATE_FILES[@]}"; do
+            if [[ ! -f "$FILE" ]]; then
+              echo "::error::Required update metadata file is missing: $FILE"
+              exit 1
+            fi
+          done
+
+          for FILE in "${UPDATE_FILES[@]}"; do
+            case "$FILE" in
+              *.json)
+                if ! jq -e 'type == "object" and has("version") and has("versionCode") and has("zipUrl") and has("changelog")' "$FILE" >/dev/null; then
+                  echo "::error::Invalid or incomplete update metadata JSON: $FILE"
+                  exit 1
+                fi
+                ;;
+              *.md)
+                if [[ ! -s "$FILE" ]]; then
+                  echo "::error::Changelog is empty: $FILE"
+                  exit 1
+                fi
+                ;;
+            esac
+          done
+
+          git add -A -- "${UPDATE_FILES[@]}"
+          echo "Staging all ${#UPDATE_FILES[@]} update metadata files:"
+          printf ' - %s\n' "${UPDATE_FILES[@]}"
 
           if ! git diff --cached --quiet; then
-            git commit -s -m "Bump version $NEXT_VER_CODE"
+            git commit -s -m "Bump version $NEXT_VER_CODE"  -m "Updated $BUILD_VARIANT / $PATCHES_CHANNEL build metadata. The full stable/dev changelog and JSON set was validated and staged; metadata for unbuilt variants/channels was preserved."
             git push origin HEAD:update
           else
-            echo "no changes!"
+            echo "Update metadata is already current; no commit required."
           fi
 
       - name: Report to Telegram

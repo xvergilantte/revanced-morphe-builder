@@ -1,6 +1,6 @@
 {
   "version": "21.13.164 (patches 4.4.0-dev.9.mpp)",
-  "versionCode": 0,
-  "zipUrl": "https://github.com/xvergilantte/revanced-morphe-builder/releases/download/0/youtube-revanced-anddea-module-v21.13.164-all.zip",
+  "versionCode": 2,
+  "zipUrl": "https://github.com/xvergilantte/revanced-morphe-builder/releases/download/2/youtube-revanced-anddea-module-v21.13.164-all.zip",
   "changelog": "https://raw.githubusercontent.com/xvergilantte/revanced-morphe-builder/update/build-dev.md"
 }

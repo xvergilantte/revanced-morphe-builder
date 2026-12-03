@@ -1,6 +1,6 @@
 {
   "version": "21.30.216 (patches 2.5.0-dev.9.mpp)",
-  "versionCode": 0,
-  "zipUrl": "https://github.com/xvergilantte/revanced-morphe-builder/releases/download/0/youtube-morphe-module-v21.30.216-all.zip",
+  "versionCode": 2,
+  "zipUrl": "https://github.com/xvergilantte/revanced-morphe-builder/releases/download/2/youtube-morphe-module-v21.30.216-all.zip",
   "changelog": "https://raw.githubusercontent.com/xvergilantte/revanced-morphe-builder/update/build-dev.md"
 }

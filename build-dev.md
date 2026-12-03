@@ -9,6 +9,7 @@ Install [ReVanced GmsCore](https://github.com/ReVanced/GmsCore/releases/latest) 
 Patches: anddea/revanced-patches/patches-4.4.0-dev.9.mpp
 [Changelog](https://github.com/anddea/revanced-patches/releases/tag/v4.4.0-dev.9)
 
-CLI: MorpheApp/morphe-cli/morphe-desktop-2.6.0-all.jar
 Patches: MorpheApp/morphe-patches/patches-2.5.0-dev.9.mpp
 [Changelog](https://github.com/MorpheApp/morphe-patches/releases/tag/v2.5.0-dev.9)
+
+CLI: MorpheApp/morphe-cli/morphe-desktop-2.6.2-all.jar

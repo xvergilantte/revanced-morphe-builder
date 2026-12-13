@@ -14,5 +14,5 @@ Patches: MorpheApp/morphe-patches/patches-2.5.0.mpp
 CLI: MorpheApp/morphe-cli/morphe-desktop-2.7.0-all.jar    
 
 Skipped:  
-Patches: MorpheApp/morphe-patches/patches-2.5.0.mpp    
+Patches: MorpheApp/morphe-patches/patches-2.5.0.mpp  
 Patches: anddea/revanced-patches/patches-5.0.0-dev.2.reseam    

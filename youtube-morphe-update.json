@@ -1,6 +1,6 @@
 {
-  "version": "21.35.448 (patches 2.5.0)",
-  "versionCode": 5,
-  "zipUrl": "https://github.com/xvergilantte/revanced-morphe-builder/releases/download/5/youtube-morphe-module-v21.35.448-all.zip",
+  "version": "21.35.448 (patches 2.6.0-dev.11)",
+  "versionCode": 6,
+  "zipUrl": "https://github.com/xvergilantte/revanced-morphe-builder/releases/download/6/youtube-morphe-module-v21.35.448-all.zip",
   "changelog": "https://raw.githubusercontent.com/xvergilantte/revanced-morphe-builder/update/build.md"
 }

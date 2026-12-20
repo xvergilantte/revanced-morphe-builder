@@ -16,7 +16,7 @@ if [ -z "$MS" ]; then
 		echo "* Failed to enable"
 	fi
 	echo ""
-	echo "$MS"
+	get_mounts
 else
 	touch "$DFILE"
 	umount_all

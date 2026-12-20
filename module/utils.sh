@@ -47,19 +47,36 @@ get_mounts() {
 mount_rv() {
 	if [ ! -d "${1}/lib" ]; then
 		ch_desc_err "Your installation got broken. Dont report this, consider using rvmm-zygisk-mount."
-		return 1
+		return 2
+	fi
+	if [ ! -f "$RVPATH" ]; then
+		ch_desc_err "Patched apk not found: '$RVPATH'"
+		return 2
 	fi
 	VERSION=$(get_app_version)
 	if [ "$VERSION" != "$PKG_VER" ] && [ "$VERSION" ]; then
 		ch_desc_err "Version mismatch (installed:$VERSION, module:$PKG_VER)"
-		return 1
+		return 2
 	fi
 	umount_all
 	if ! OP=$(chcon u:object_r:apk_data_file:s0 "$RVPATH" 2>&1); then
 		ch_desc_err "Error chcon: '$OP'"
 		return 1
 	fi
-	mount -o bind "$RVPATH" "${1}/base.apk"
+	# Mount in the global (master) namespace like customize.sh does.
+	# A plain mount from service.sh can land in a namespace the app
+	# never sees, so the patch looks dead after reboot until
+	# action.sh is run from the manager, where it happens to work.
+	if ! OP=$(su -M -c mount -o bind "$RVPATH" "${1}/base.apk" 2>&1); then
+		ch_desc_err "Mount failed: '$OP'"
+		return 1
+	fi
+	# Do not report success blindly: the bind mount must be visible
+	# in the global namespace, otherwise the app keeps running stock.
+	if ! su -M -c grep -Fq " ${1}/base.apk " /proc/mounts; then
+		ch_desc_err "Mount not visible in global namespace"
+		return 1
+	fi
 	am force-stop "$PKG_NAME"
 	cp -f "$MODDIR/module.prop.orig" "$MODDIR/module.prop"
 	return 0

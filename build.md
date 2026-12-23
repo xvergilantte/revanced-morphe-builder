@@ -4,8 +4,8 @@ YouTube-Morphe: 21.35.448
 Install [ReVanced GmsCore](https://github.com/ReVanced/GmsCore/releases/latest) or [Morphe MicroG-RE](https://github.com/MorpheApp/MicroG-RE/releases/latest) for non-root YouTube and YouTube Music APKs  
 (Optional) Use [zygisk-detach](https://github.com/j-hc/zygisk-detach/releases/latest) to detach YouTube and YouTube Music modules from the Play Store
   
-Patches: MorpheApp/morphe-patches/patches-2.8.0-dev.2.mpp  
-[Changelog](https://github.com/MorpheApp/morphe-patches/releases/tag/v2.8.0-dev.2)
+Patches: MorpheApp/morphe-patches/patches-2.8.0-dev.3.mpp  
+[Changelog](https://github.com/MorpheApp/morphe-patches/releases/tag/v2.8.0-dev.3)
 
 CLI: MorpheApp/morphe-cli/morphe-desktop-2.8.0-all.jar    
 
